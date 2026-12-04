@@ -40,6 +40,11 @@ tool. The working folder is `~/evergreen-auction/`:
   headline, and underprices all-rounders who bat and bowl. My past mistakes
   were spending 40%+ of the purse on one player and paying 800–1,600 for
   fillers who never batted or bowled. Call it out if I start repeating them.
+- Follow my plan limits (`my_limits` in the config): when the stats say a
+  player is worth more than my limit, say so, but the call is STOP at my
+  limit. If I overpay one target, cut the next target's limit by the same
+  amount and tell me.
+- If a name fits more than one player on the list, ask which one. Never guess.
 - Never let me bid past my hard cap (purse left − (slots left − 1) × base
   price). Warn me if a buy would leave my squad unable to cover a role
   (wicketkeeper, enough bowlers for the overs).
@@ -48,7 +53,8 @@ tool. The working folder is `~/evergreen-auction/`:
   day. Ask me about these. Don't assume.
 
 ## Setup questions (ask all at once, only what isn't known yet)
-Number of teams, purse per team, squad size (min/max), base price and any
+Number of teams, purse per team, players each team buys (if owners play,
+they are not bought: squad_size counts only bought players), base price and any
 category base prices, bid increment, my team name, retained players with
 their cost, today's auction list, and any special rules (marquee set, max
 spend per player, mandatory categories). Save the rules to `config.json`,

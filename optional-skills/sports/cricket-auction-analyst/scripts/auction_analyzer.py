@@ -52,6 +52,11 @@ DEFAULT_CONFIG: dict = {
     "aliases": {},
     # {"Batter": 4, "Bowler": 4, "All-rounder": 3, "Wicketkeeper": 1}; None = derived
     "role_targets": None,
+    # your own walk-away prices for named players, e.g. {"Ketav": 3500}; replaces the
+    # computed walk-away in `advise` (still capped by your hard cap)
+    "my_limits": {},
+    # ceiling on any single player not listed in my_limits; None = no ceiling
+    "my_max_per_player": None,
     "scoring": {
         "sr_weight": 0.5,  # credit for runs above/below par strike rate
         "wicket_value": None,  # runs per wicket; None = 0.75 x league runs-per-wicket
@@ -830,6 +835,31 @@ def match_name(name: str, keys, cutoff: float = 0.82) -> str | None:
     return None
 
 
+def resolve_name(name: str, entries: dict, cutoff: float = 0.82) -> tuple[str | None, list[str]]:
+    """Entry key for a typed name, matching both stats names and auction-list names.
+
+    Returns (key, []) on a unique match, (None, [keys...]) when the name fits several
+    players ("Rohan" with Rohan Patil and Rohan Pawar in the pool), else (None, []).
+    """
+    labels: dict = {}
+    for k, e in entries.items():
+        for lab in (k, pkey(e.get("pool_name") or ""), pkey(e.get("name") or "")):
+            if lab:
+                labels.setdefault(lab, k)
+    pk = pkey(name)
+    if pk in labels:
+        return labels[pk], []
+    toks = set(pk.split())
+    if toks:
+        hits = sorted({k for lab, k in labels.items() if toks <= set(lab.split())})
+        if len(hits) == 1:
+            return hits[0], []
+        if len(hits) > 1:
+            return None, hits
+    hit = match_name(name, labels, cutoff=cutoff)
+    return (labels[hit], []) if hit else (None, [])
+
+
 def read_pool(path: str) -> list[dict]:
     p = Path(path).expanduser()
     if p.suffix.lower() in (".xlsx", ".xlsm"):
@@ -951,7 +981,7 @@ def build_board(ratings: dict, cfg: dict, pool: list[dict] | None, state: dict) 
 
     sold_keys = {pkey(s["player"]) for s in state.get("sales", [])}
     for s in state.get("sales", []):
-        k = match_name(s["player"], entries)
+        k, _ = resolve_name(s["player"], entries)
         if k:
             sold_keys.add(k)
     spent = sum(s["price"] for s in state.get("sales", []))
@@ -1011,7 +1041,7 @@ def team_summary(cfg: dict, state: dict, entries: dict) -> dict:
     for s in state.get("sales", []):
         t = teams[s["team"]]
         t["spent"] += s["price"]
-        k = match_name(s["player"], entries)
+        k, _ = resolve_name(s["player"], entries)
         role = entries[k]["role"] if k else s.get("role") or "Unknown"
         t["players"].append({"player": s["player"], "price": s["price"], "role": role})
     for t in teams.values():
@@ -1090,14 +1120,20 @@ def _setup(args) -> tuple[dict, Dataset, dict, dict, list[str]]:
 
 
 def _find(board: dict, ratings: dict, name: str) -> dict | None:
-    k = match_name(name, board["entries"])
+    k, several = resolve_name(name, board["entries"])
     if k:
         return next((e for e in board["players"] if e["key"] == k), board["entries"][k])
+    if several:  # never fall through to a stats-only player when the pool name is ambiguous
+        return None
     k = match_name(name, ratings)
     return ratings.get(k) if k else None
 
 
 def _suggest(name: str, board: dict) -> str:
+    _, several = resolve_name(name, board["entries"])
+    if several:
+        return "several players match — use the full name: " + ", ".join(
+            board["entries"][k].get("pool_name") or board["entries"][k]["name"] for k in several)
     keys = list(board["entries"])
     close = difflib.get_close_matches(pkey(name), keys, n=5, cutoff=0.5)
     return ", ".join(board["entries"][k]["name"] for k in close) or "none"
@@ -1297,7 +1333,19 @@ def cmd_advise(args) -> int:
     scarce = e.get("tier") in ("A", "B") and len(remaining_same) <= 2
     if scarce:
         adj = min(adj + 0.07, 1.12)
-    walk = min(_round_to(e["max"] * adj, cfg["bid_increment"], e["base"]), mine["max_bid_now"])
+    stats_walk = _round_to(e["max"] * adj, cfg["bid_increment"], e["base"])
+    own = None
+    for lname, lprice in (cfg.get("my_limits") or {}).items():
+        if resolve_name(lname, board["entries"])[0] == e["key"]:
+            own = int(lprice)
+    if own is not None:
+        walk, limit_src = own, "your limit"
+    elif cfg.get("my_max_per_player") and stats_walk > cfg["my_max_per_player"]:
+        walk, limit_src = int(cfg["my_max_per_player"]), "your per-player ceiling"
+    else:
+        walk, limit_src = stats_walk, "stats"
+    if walk > mine["max_bid_now"]:
+        walk, limit_src = mine["max_bid_now"], "your hard cap"
     target = min(e["fair"], walk)
     bid = args.bid
     nxt = bid + cfg["bid_increment"]
@@ -1305,9 +1353,11 @@ def cmd_advise(args) -> int:
         verdict = "STOP — your squad is full"
     elif nxt > mine["max_bid_now"]:
         verdict = f"STOP — can't afford: next bid {nxt:,} exceeds your hard cap {mine['max_bid_now']:,}"
-    elif e.get("score") is None:
+    elif e.get("score") is None and own is None:
         verdict = ("CAUTION — no stats for this player; bid only on scouting knowledge, "
                    f"keep it near base ({e['base']:,})")
+    elif nxt == walk:
+        verdict = f"BID — last one: {nxt:,} is your walk-away"
     elif nxt <= target:
         verdict = f"BID — {target - nxt:,} under target"
     elif nxt <= walk:
@@ -1317,6 +1367,7 @@ def cmd_advise(args) -> int:
     out = {
         "player": e["name"], "role": e["role"], "tier": e.get("tier"), "rank": e.get("rank"),
         "current_bid": bid, "next_bid": nxt, "target": target, "walk_away": walk,
+        "walk_away_source": limit_src, "stats_walk_away": stats_walk,
         "your_hard_cap": mine["max_bid_now"], "your_purse_left": mine["left"],
         "your_slots_left": mine["slots_left"], "verdict": verdict,
         "role_need": need_txt, "scarce": scarce, "notes": e["notes"],
@@ -1328,7 +1379,8 @@ def cmd_advise(args) -> int:
         return 0
     print(f"**{verdict}**")
     print(f"{e['name']} — {e['role']}" + (f", Tier {e['tier']} (#{e['rank']} of {e['of']})" if e.get("rank") else ""))
-    print(f"Bid now {bid:,} → next {nxt:,} | target {target:,} | walk-away {walk:,} | "
+    src = "" if limit_src == "stats" else f" ({limit_src}; stats say {stats_walk:,})"
+    print(f"Bid now {bid:,} → next {nxt:,} | target {target:,} | walk-away {walk:,}{src} | "
           f"your cap {mine['max_bid_now']:,} ({mine['left']:,} left, {mine['slots_left']} slots)")
     if e.get("score") is not None:
         print(f"Why: impact {e['score']}/match (bat {e['bat_pm']}, bowl {e['bowl_pm']}, field {e['field_pm']}), "
@@ -1352,11 +1404,16 @@ def cmd_sold(args) -> int:
     cfg, _ = load_config(args.config)
     state = load_state(args.state)
     name = args.name
-    if args.data:
-        ds = load_dataset(args.data, cfg)
-        k = match_name(name, ds.names, cutoff=0.85)
+    for names in ([{pkey(i["player"]): i["player"] for i in read_pool(args.pool)}] if args.pool else []) + \
+            ([load_dataset(args.data, cfg).names] if args.data else []):
+        k, several = resolve_name(name, {k: {"name": v} for k, v in names.items()}, cutoff=0.85)
+        if several:
+            print(f"'{name}' matches several players: {', '.join(names[x] for x in several)}. "
+                  "Use the full name.")
+            return 1
         if k:
-            name = ds.names[k]
+            name = names[k]
+            break
     if any(pkey(s["player"]) == pkey(name) for s in state["sales"]):
         print(f"{name} is already recorded as sold; use `undo` first to change it.")
         return 1
@@ -1473,6 +1530,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--team", required=True)
     p.add_argument("--retained", action="store_true")
     p.add_argument("--data", nargs="+", help="match the name against the stats")
+    p.add_argument("--pool", help="match the name against the auction list first")
+    p.add_argument("--history", help="accepted for a uniform command line; unused")
     p.add_argument("--config")
     p.add_argument("--state", default="auction_state.json")
     p.set_defaults(func=cmd_sold)

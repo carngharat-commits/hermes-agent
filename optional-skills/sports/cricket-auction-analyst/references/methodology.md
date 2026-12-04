@@ -90,4 +90,6 @@ them with last year's price shows where the room over- or under-pays.
 still short of that role, ×0.85 if the role is covered), plus up to +7% if
 two or fewer Tier A/B players of that role remain. The total adjustment is
 capped at ×1.12 and never exceeds your hard cap (purse left − (slots left −
-1) × base).
+1) × base). Your own plan overrides it: a price in `my_limits` replaces the
+walk-away for that player, and `my_max_per_player` caps everyone else. Both
+stay under the hard cap, and the output shows the stats walk-away beside them.

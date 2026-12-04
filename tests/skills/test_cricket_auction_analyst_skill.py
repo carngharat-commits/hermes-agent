@@ -331,3 +331,49 @@ def test_history_shows_last_price(league, capsys):
                [["2025", "X", "Strike Bowler", 900], ["2026", "Y", "strike bowler", 1400]])
     out = _run_json(capsys, ["advise", "Strike Bowler", "--bid", "100", "--history", str(hist)] + _flags(league))
     assert out["last_sold"].startswith("1,400 (2026")
+
+
+def test_ambiguous_short_name_is_refused_not_guessed(league, capsys):
+    """'Strike' fits one stats player, but the pool also lists an unrated 'Strike Rookie'."""
+    pool = league / "pool.csv"
+    _write_csv(pool, ["Player"], [["Strike Bowler"], ["Strike Rookie"], ["Solid Batter"]])
+    f = _flags(league, pool)
+    assert aa.main(["advise", "Strike", "--bid", "100"] + f) == 1
+    assert "Strike Bowler, Strike Rookie" in capsys.readouterr().out
+    assert aa.main(["sold", "Strike", "100", "--team", "Mine", "--pool", str(pool)] + f[:6]) == 1
+    assert not (league / "state.json").exists()
+    # the full list name resolves, and the sale is recorded under it
+    assert aa.main(["sold", "strike rookie", "60", "--team", "Mine", "--pool", str(pool)] + f[:6]) == 0
+    assert json.loads((league / "state.json").read_text())["sales"][0]["player"] == "Strike Rookie"
+
+
+def test_pool_name_with_alias_matches_sale_and_short_name(league, capsys):
+    pool = league / "pool.csv"
+    _write_csv(pool, ["Player"], [["Strike Bowler Full Name"], ["Solid Batter"]])
+    cfg = json.loads((league / "config.json").read_text())
+    cfg["aliases"] = {"Strike Bowler": "Strike Bowler Full Name"}
+    (league / "config.json").write_text(json.dumps(cfg))
+    f = _flags(league, pool)
+    assert _run_json(capsys, ["advise", "Strike", "--bid", "60"] + f)["player"] == "Strike Bowler Full Name"
+    assert aa.main(["sold", "Strike", "100", "--team", "Rival", "--pool", str(pool)] + f[:6]) == 0
+    capsys.readouterr()
+    assert aa.main(["advise", "Strike", "--bid", "60"] + f) == 1
+    assert "already recorded as sold" in capsys.readouterr().out
+
+
+def test_my_limits_replace_stats_walk_away_within_hard_cap(league, capsys):
+    cfg = json.loads((league / "config.json").read_text())
+    stats = _run_json(capsys, ["advise", "Star Allrounder", "--bid", "60"] + _flags(league))
+    cfg["my_limits"] = {"Star": 120}
+    cfg["my_max_per_player"] = 200
+    (league / "config.json").write_text(json.dumps(cfg))
+    own = _run_json(capsys, ["advise", "Star Allrounder", "--bid", "60"] + _flags(league))
+    assert own["walk_away"] == 120 and own["walk_away_source"] == "your limit"
+    assert stats["walk_away"] == min(own["stats_walk_away"], own["your_hard_cap"])
+    assert _run_json(capsys, ["advise", "Star Allrounder", "--bid", "120"] + _flags(league))["verdict"].startswith("STOP")
+    other = _run_json(capsys, ["advise", "Strike Bowler", "--bid", "60"] + _flags(league))
+    assert other["walk_away"] <= 200
+    cfg["my_limits"] = {"Star": 5000}                      # never above the hard cap
+    (league / "config.json").write_text(json.dumps(cfg))
+    capped = _run_json(capsys, ["advise", "Star Allrounder", "--bid", "60"] + _flags(league))
+    assert capped["walk_away"] == capped["your_hard_cap"] and capped["walk_away_source"] == "your hard cap"

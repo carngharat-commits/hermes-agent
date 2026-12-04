@@ -76,7 +76,7 @@ python3 $A rank $FLAGS [--top 20] [--role Bowler] [--csv $W/board.csv]
 python3 $A player "Rahul Sharma" $FLAGS                # season-by-season card
 python3 $A compare "A" "B" "C" $FLAGS
 python3 $A advise "Rahul" --bid 1200 $FLAGS            # live verdict + walk-away price
-python3 $A sold "Rahul Sharma" 1500 --team "Tower B" --data $W/data --config $W/config.json --state $W/state.json
+python3 $A sold "Rahul Sharma" 1500 --team "Tower B" $FLAGS   # ambiguous names are refused
 python3 $A sold "Vivaan Iyer" 2000 --team "Tower A" --retained --config $W/config.json --state $W/state.json
 python3 $A undo --state $W/state.json
 python3 $A status $FLAGS                               # purses, my needs, best left
@@ -84,10 +84,13 @@ python3 $A status $FLAGS                               # purses, my needs, best 
 
 ## Procedure
 
-1. **Collect auction rules once** — teams, purse per team, squad size, base
+1. **Collect auction rules once** — teams, purse per team, players to buy
+   per team (`squad_size`; leave out an owner who plays), base
    price, bid increment, the user's team name, retained players and their
    cost, category rules (marquee sets, different base prices). Write them to
-   `config.json`; per-player base prices/categories go in `pool.csv`.
+   `config.json`; per-player base prices/categories go in `pool.csv`. If the
+   list uses full names ("Ketav Sagar Bhonsle"), map each stats name to it in
+   `aliases` so the board, sales and history all use the list's names.
 2. **Check the data** — convert PDFs first if needed, then `inspect`. Confirm every table got a season and the
    right kind (batting/bowling/fielding). Merge spellings listed under
    "Possible duplicate names" via `aliases` in the config. Re-run until clean.
@@ -100,7 +103,11 @@ python3 $A status $FLAGS                               # purses, my needs, best 
 5. **Build the board** — `rank` (write `--csv` for the user). Present: top
    targets per role, value picks (rising, Tier C/D at low prices), risks
    (declining, low availability, small sample), and a purse plan
-   (e.g. one Tier A + three Tier B + base-price fillers).
+   (e.g. one Tier A + three Tier B + base-price fillers). The computed
+   walk-away prices are per player and ignore that the user must still fill
+   the squad, so write the plan's stop prices to `my_limits` (and an overall
+   `my_max_per_player`); `advise` then uses them and shows the stats figure
+   alongside.
 6. **Live auction** — for each player called: `advise NAME --bid N`, reply in
    two or three lines (verdict, walk-away, one reason). After the hammer:
    `sold NAME PRICE --team T`. Every sale re-prices the rest for the money
@@ -115,7 +122,8 @@ python3 $A status $FLAGS                               # purses, my needs, best 
 - Two files for the same season and stat type are **added together** —
   `inspect` warns; remove duplicates rather than ignore it.
 - Fuzzy name matching ("K. Nair" → "Kabir Nair") is reported as a warning;
-  confirm it with the user before relying on that price.
+  confirm it with the user before relying on that price. A short name that
+  fits several list players ("Rahul") is refused; ask which one.
 - A season with only one sheet (e.g. bowling but no batting) is used for
   that part only; `rank` notes it. Ask for the missing sheet.
 - Seasons labelled differently ("2024" vs "Season 6") need `season_weights`
