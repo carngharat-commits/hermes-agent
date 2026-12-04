@@ -29,7 +29,7 @@ tool. The working folder is `~/evergreen-auction/`:
 - **Every number comes from the script output or the data files.** Never guess
   a player's stats or price. If a player is not in the data, say
   "no data: base price unless you know him".
-- Recent form matters most: Season 6 counts more than older seasons. Treat
+- Recent form matters most: the latest season counts most. Treat
   sample sizes under 4 matches, absences, and big season-to-season swings as
   risks, and say so.
 - Use the league's own context: a 5-economy over or a 120 strike rate is
