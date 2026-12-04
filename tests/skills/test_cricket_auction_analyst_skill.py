@@ -296,3 +296,38 @@ def test_shipped_sample_data_is_clean(capsys):
     assert len(info["seasons"]) == 3
     assert aa.main(["rank", "--data", str(t / "sample-data"), "--config", str(t / "auction_config.json"),
                     "--pool", str(t / "auction_pool.csv"), "--state", "/nonexistent/state.json"]) == 0
+
+
+# ---------------------------------------------------------------- partial seasons, history, names
+
+
+def test_bowling_only_season_keeps_batting_value(league):
+    """A newer season with only a bowling sheet must not zero out batting."""
+    _write_csv(league / "data" / "bowling_2026.csv", BOWL_HEADER, [
+        ["Strike Bowler", "B", "Left-arm fast", 8, 8, "8.0", 40, 6, 2, 0, 6.67, 5.0, 8],
+    ])
+    cfg, _ = aa.load_config(str(league / "config.json"))
+    base = aa.rate_players(aa.load_dataset([str(league / "data")], cfg), cfg)
+    cfg["season_weights"] = {"2026": 0.5, "Season 6": 0.3, "2024": 0.2}
+    ds = aa.load_dataset([str(league / "data")], cfg)
+    r = aa.rate_players(ds, cfg)
+    assert ds.seasons[0] == "2026"
+    assert r["solid batter"]["bat_pm"] == pytest.approx(base["solid batter"]["bat_pm"], rel=0.01)
+    assert not any("did not play" in n for n in r["solid batter"]["notes"])
+    assert any("bowl data only" in w for w in ds.warnings)
+
+
+def test_token_subset_beats_fuzzy():
+    keys = {"satish khengre eh 908": 1, "aatish khengre": 1, "rahul patil": 1, "rahul": 1, "ca rahul gharat": 1}
+    assert aa.match_name("Satish Khengre", keys) == "satish khengre eh 908"
+    assert aa.match_name("Aatish", keys) == "aatish khengre"
+    assert aa.match_name("Rahul", keys) == "rahul"          # exact wins
+    assert aa.match_name("Gharat", keys) == "ca rahul gharat"
+
+
+def test_history_shows_last_price(league, capsys):
+    hist = league / "history.csv"
+    _write_csv(hist, ["Year", "Team", "Player", "Price"],
+               [["2025", "X", "Strike Bowler", 900], ["2026", "Y", "strike bowler", 1400]])
+    out = _run_json(capsys, ["advise", "Strike Bowler", "--bid", "100", "--history", str(hist)] + _flags(league))
+    assert out["last_sold"].startswith("1,400 (2026")

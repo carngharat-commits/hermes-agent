@@ -38,7 +38,8 @@ PDFs are converted with `scripts/cricheroes_pdf_to_csv.py`, which needs
 
 Working files live in one folder, e.g. `~/evergreen-auction/`:
 `data/` (stats), `config.json` (from `templates/auction_config.json`),
-`pool.csv` (today's auction list, from `templates/auction_pool.csv`) and
+`pool.csv` (today's auction list, from `templates/auction_pool.csv`),
+optional `history.csv` (past auction prices: Year, Team, Player, Price) and
 `state.json` (sales, created automatically).
 
 ## How to Run
@@ -48,7 +49,7 @@ Run every command through the `terminal` tool:
 ```
 A=~/.hermes/skills/sports/cricket-auction-analyst/scripts/auction_analyzer.py
 W=~/evergreen-auction
-FLAGS="--data $W/data --config $W/config.json --pool $W/pool.csv --state $W/state.json"
+FLAGS="--data $W/data --config $W/config.json --pool $W/pool.csv --state $W/state.json --history $W/history.csv"
 python3 $A rank $FLAGS
 ```
 
@@ -91,15 +92,20 @@ python3 $A status $FLAGS                               # purses, my needs, best 
    right kind (batting/bowling/fielding). Merge spellings listed under
    "Possible duplicate names" via `aliases` in the config. Re-run until clean.
 3. **Record retentions** with `sold ... --retained` before ranking.
-4. **Build the board** — `rank` (write `--csv` for the user). Present: top
+4. **Learn from past auctions** — if the user has old price sheets, convert
+   them to `history.csv` (map nicknames to stats names using each team's
+   roster) and compare price paid with that season's impact: it exposes the
+   league's overpriced names and underpriced all-rounders, and the user's own
+   repeat mistakes. `rank`/`advise` then show "last sold" next to each price.
+5. **Build the board** — `rank` (write `--csv` for the user). Present: top
    targets per role, value picks (rising, Tier C/D at low prices), risks
    (declining, low availability, small sample), and a purse plan
    (e.g. one Tier A + three Tier B + base-price fillers).
-5. **Live auction** — for each player called: `advise NAME --bid N`, reply in
+6. **Live auction** — for each player called: `advise NAME --bid N`, reply in
    two or three lines (verdict, walk-away, one reason). After the hammer:
    `sold NAME PRICE --team T`. Every sale re-prices the rest for the money
    and slots left, so always use fresh output.
-6. **Between sets** — `status` for rival purses, max possible bids and the
+7. **Between sets** — `status` for rival purses, max possible bids and the
    user's remaining role needs.
 
 ## Pitfalls
@@ -110,6 +116,8 @@ python3 $A status $FLAGS                               # purses, my needs, best 
   `inspect` warns; remove duplicates rather than ignore it.
 - Fuzzy name matching ("K. Nair" → "Kabir Nair") is reported as a warning;
   confirm it with the user before relying on that price.
+- A season with only one sheet (e.g. bowling but no batting) is used for
+  that part only; `rank` notes it. Ask for the missing sheet.
 - Seasons labelled differently ("2024" vs "Season 6") need `season_weights`
   in the config; the highest weight marks the most recent season.
 - Placeholder settings are used when `--config` is missing — prices are then

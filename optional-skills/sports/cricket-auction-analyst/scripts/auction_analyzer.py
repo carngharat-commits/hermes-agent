@@ -623,11 +623,42 @@ def _role_from_text(text: str) -> str | None:
     return None
 
 
+KIND_FIELDS = {"bat": {"runs", "balls"}, "bowl": {"wickets", "balls_bowled"},
+               "field": {"catches", "stumpings", "run_outs"}}
+
+
+def season_kinds(ds: Dataset) -> dict:
+    """Which components (bat / bowl / field) each season's data covers."""
+    kinds: dict = defaultdict(set)
+    for (_, s), line in ds.lines.items():
+        for c, flds in KIND_FIELDS.items():
+            if line.known & flds:
+                kinds[s].add(c)
+    return kinds
+
+
+def _combine(ss: list, kinds: dict, comps=("bat", "bowl", "field")) -> tuple[float, dict]:
+    """Recency x matches weighted per-match rate, each component over only the
+    seasons whose data covers it (a bowling-only season can't zero out batting)."""
+    comp = {}
+    for c in ("bat", "bowl", "field"):
+        rows = [x for x in ss if c in kinds.get(x["season"], ()) and c in comps]
+        wm = sum(x["weight"] * x["matches"] for x in rows)
+        comp[c] = sum(x["weight"] * x[f"{c}_pts"] for x in rows) / wm if wm else 0.0
+    return sum(comp.values()), comp
+
+
 def rate_players(ds: Dataset, cfg: dict) -> dict:
     sc = cfg["scoring"]
     weights = season_weights(ds, cfg)
     pars = season_pars(ds)
+    kinds = season_kinds(ds)
     newest = ds.seasons[0] if ds.seasons else None
+    newest_complete = bool(newest) and {"bat", "bowl"} <= kinds.get(newest, set())
+    if newest and not newest_complete:
+        have = "/".join(sorted(kinds.get(newest, set()))) or "no"
+        ds.warnings.append(f"{newest} has {have} data only — missing parts are rated from earlier "
+                          f"seasons, and absence from {newest} is not flagged")
     w_max = max(weights.values()) if weights else 1.0
     per_player = defaultdict(list)
     for (k, s), line in ds.lines.items():
@@ -667,6 +698,7 @@ def rate_players(ds: Dataset, cfg: dict) -> dict:
                 "run_outs": st.get("run_outs", 0),
                 "bat_pts": bat, "bowl_pts": bowl, "field_pts": fld,
                 "rate": (bat + bowl + fld) / m,
+                "partial": sorted({"bat", "bowl"} - kinds.get(s, set())),
                 # share of *their team's* games played (early exits are not absences)
                 "participation": min(m / (p["team_matches"].get(ds.teams.get(k, {}).get(s))
                                           or p["max_matches"]), 1.0),
@@ -679,7 +711,7 @@ def rate_players(ds: Dataset, cfg: dict) -> dict:
     for k, ss in raw.items():
         wm = sum(x["weight"] * x["matches"] for x in ss)
         if wm > 0 and sum(x["matches"] for x in ss) >= 3:
-            est.append(sum(x["weight"] * x["matches"] * x["rate"] for x in ss) / wm)
+            est.append(_combine(ss, kinds)[0])
     est.sort()
     prior = est[int(0.35 * (len(est) - 1))] if est else 0.0
     K = sc["shrink_matches"]
@@ -694,8 +726,7 @@ def rate_players(ds: Dataset, cfg: dict) -> dict:
         wm = sum(x["weight"] * x["matches"] for x in ss)
         if wm <= 0:
             continue
-        rate = sum(x["weight"] * x["matches"] * x["rate"] for x in ss) / wm
-        comp = {c: sum(x["weight"] * x[f"{c}_pts"] for x in ss) / wm for c in ("bat", "bowl", "field")}
+        rate, comp = _combine(ss, kinds)
         n_eff = wm / w_max
         shrunk = (n_eff * rate + K * prior) / (n_eff + K)
         wsum = sum(x["weight"] for x in ss if x["weight"] > 0)
@@ -726,15 +757,16 @@ def rate_players(ds: Dataset, cfg: dict) -> dict:
         latest = next((x for x in ss if x["season"] == newest), None)
         older = [x for x in ss if x["season"] != newest and x["matches"] >= 2]
         if latest and latest["matches"] >= 2 and older:
-            ow = sum(x["weight"] * x["matches"] for x in older)
-            orate = sum(x["weight"] * x["matches"] * x["rate"] for x in older) / ow if ow else 0
+            lk = tuple(kinds.get(newest, ()))
+            lrate = sum(latest[f"{c}_pts"] for c in lk) / latest["matches"]
+            orate = _combine(older, kinds, comps=lk)[0]
             base = max(abs(orate), floor)
-            trend = (latest["rate"] - orate) / base
+            trend = (lrate - orate) / base
             if trend >= 0.2:
                 notes.append(f"rising (+{trend:.0%})")
             elif trend <= -0.2:
                 notes.append(f"declining ({trend:.0%})")
-        if newest and not latest:
+        if newest_complete and not latest:
             notes.append(f"did not play {newest}")
         if total_m < 4:
             notes.append(f"small sample ({total_m:g} matches)")
@@ -782,10 +814,14 @@ def match_name(name: str, keys, cutoff: float = 0.82) -> str | None:
             cands.append(other)
     if len(cands) == 1:
         return cands[0]
-    if len(toks) == 1:  # "Gaurav" or "Pandit" -> unique first name / surname
-        hits = [o for o in keys if toks[0] in o.split()]
+    # every typed word appears in exactly one full name: "Satish Khengre" -> "Satish Khengre Eh 908",
+    # "Gaurav" -> "Gaurav Pandit" (checked before fuzzy matching, which would pick "Aatish Khengre")
+    if toks:
+        hits = [o for o in keys if set(toks) <= set(o.split())]
         if len(hits) == 1:
             return hits[0]
+        if len(hits) > 1:
+            return None
     close = difflib.get_close_matches(k, list(keys), n=2, cutoff=cutoff)
     if len(close) == 1 or (len(close) == 2 and
                            difflib.SequenceMatcher(None, k, close[0]).ratio()
@@ -820,6 +856,32 @@ def read_pool(path: str) -> list[dict]:
                 "base_price": num(r[bi]) if bi is not None and bi < len(r) else None,
                 "category": r[ci].strip() if ci is not None and ci < len(r) else "",
             })
+    return out
+
+
+def read_history(path: str, keys) -> dict:
+    """Past auction prices: CSV with Year, Team, Player, Price -> {key: [(year, price, team)]}."""
+    rows = _read_csv(Path(path).expanduser())
+    if not rows:
+        return {}
+    h = [_n(x) for x in rows[0]]
+    col = lambda names: next((i for i, x in enumerate(h) if x in names), None)  # noqa: E731
+    yi, ti = col({"year", "season", "auction"}), col({"team", "franchise", "buyer", "soldto"})
+    pi, ci = col(COMMON["player"]), col({"price", "rs", "amount", "soldprice", "bid", "soldfor"})
+    if pi is None or ci is None:
+        raise SystemExit("error: history file needs Player and Price columns")
+    out: dict = defaultdict(list)
+    for r in rows[1:]:
+        name = r[pi].strip() if pi < len(r) else ""
+        price = num(r[ci]) if ci < len(r) else None
+        if not name or price is None:
+            continue
+        k = match_name(name, keys, cutoff=0.85) or pkey(name)
+        year = r[yi].strip() if yi is not None and yi < len(r) else ""
+        team = r[ti].strip() if ti is not None and ti < len(r) else ""
+        out[k].append((year, int(price), team))
+    for k in out:
+        out[k].sort(key=lambda x: season_sort_key(x[0]), reverse=True)
     return out
 
 
@@ -1010,6 +1072,13 @@ def _setup(args) -> tuple[dict, Dataset, dict, dict, list[str]]:
     state = load_state(getattr(args, "state", None))
     pool = read_pool(args.pool) if getattr(args, "pool", None) else None
     board = build_board(ratings, cfg, pool, state)
+    if getattr(args, "history", None):
+        hist = read_history(args.history, board["entries"])
+        for e in board["entries"].values():
+            if hist.get(e["key"]):
+                year, price, team = hist[e["key"]][0]
+                e["last_price"], e["last_sold"] = price, f"{price:,} ({' '.join(x for x in (year, team) if x)})"
+                e["price_history"] = hist[e["key"]]
     notes = list(ds.warnings) + board["warnings"]
     if not have_cfg:
         notes.insert(0, "no --config given: using placeholder auction settings "
@@ -1094,11 +1163,13 @@ def cmd_rank(args) -> int:
         with open(Path(args.csv).expanduser(), "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["rank", "player", "role", "tier", "score", "bat_pm", "bowl_pm", "field_pm",
-                        "matches", "availability", "trend", "open", "target", "max", "last_team", "notes"])
+                        "matches", "availability", "trend", "open", "target", "max", "last_sold",
+                        "last_team", "notes"])
             for e in board["players"]:
                 w.writerow([e["rank"], e["name"], e["role"], e["tier"], e["score"], e["bat_pm"],
                             e["bowl_pm"], e["field_pm"], e["matches"], e["availability"], e["trend"],
-                            e["open"], e["fair"], e["max"], e.get("last_team") or "",
+                            e["open"], e["fair"], e["max"], e.get("last_price") or "",
+                            e.get("last_team") or "",
                             "; ".join(e["notes"])])
     if args.json:
         _emit_json({"league": cfg["league"], "season": cfg["season"], "seasons_used": ds.seasons,
@@ -1114,10 +1185,10 @@ def cmd_rank(args) -> int:
         rows.append([e["rank"] or "-", e["name"], e["role"], e["tier"], _f(e["score"]),
                      f"{_f(e['bat_pm'])}/{_f(e['bowl_pm'])}/{_f(e['field_pm'])}",
                      _f(e["matches"], 0), fmt_money(e["open"], cfg), fmt_money(e["fair"], cfg),
-                     fmt_money(e["max"], cfg),
+                     fmt_money(e["max"], cfg), fmt_money(e.get("last_price"), cfg),
                      "; ".join(e["notes"] + (["likely unsold"] if e.get("likely_unsold") else []))])
     print(md_table(["#", "Player", "Role", "Tier", "Impact", "Bat/Bowl/Fld pm", "M",
-                    "Open", "Target", "Max", "Notes"], rows))
+                    "Open", "Target", "Max", "Last sold", "Notes"], rows))
     if notes:
         print("\nNotes:")
         for n in notes:
@@ -1141,11 +1212,15 @@ def _player_card(e: dict, cfg: dict) -> str:
     if "fair" in e:
         lines.append(f"Price band: open {fmt_money(e['open'], cfg)} · target {fmt_money(e['fair'], cfg)} "
                      f"· max {fmt_money(e['max'], cfg)} {cfg['currency']}")
+    if e.get("price_history"):
+        lines.append("Auction history: " + ", ".join(f"{y} {p:,}" + (f" ({t})" if t else "")
+                                                     for y, p, t in e["price_history"]))
     if e["notes"]:
         lines.append("Flags: " + "; ".join(e["notes"]))
     rows = []
     for s in e["seasons"]:
-        rows.append([s["season"], _f(s["matches"], 0), _f(s["runs"], 0), _f(s["sr"]),
+        rows.append([s["season"] + (" (" + "/".join(s["partial"]) + " missing)" if s.get("partial") else ""),
+                     _f(s["matches"], 0), _f(s["runs"], 0), _f(s["sr"]),
                      f"{_f(s['fours'], 0)}/{_f(s['sixes'], 0)}", _f(s["overs"]), _f(s["wickets"], 0),
                      _f(s["economy"], 2), f"{_f(s['catches'], 0)}/{_f(s['stumpings'], 0)}/{_f(s['run_outs'], 0)}",
                      _f(round(s["rate"], 1))])
@@ -1246,7 +1321,7 @@ def cmd_advise(args) -> int:
         "your_slots_left": mine["slots_left"], "verdict": verdict,
         "role_need": need_txt, "scarce": scarce, "notes": e["notes"],
         "impact": e.get("score"), "bat_pm": e.get("bat_pm"), "bowl_pm": e.get("bowl_pm"),
-        "field_pm": e.get("field_pm"),
+        "field_pm": e.get("field_pm"), "last_sold": e.get("last_sold"),
     }
     if args.json:
         _emit_json(out)
@@ -1260,6 +1335,8 @@ def cmd_advise(args) -> int:
               f"{e['matches']:g} matches, availability {e['availability']:.0%}"
               + (f"; {'; '.join(e['notes'])}" if e["notes"] else ""))
     extra = []
+    if e.get("last_sold"):
+        extra.append(f"last sold {e['last_sold']}")
     if need_txt:
         extra.append(f"your {need_txt}")
     if scarce:
@@ -1358,6 +1435,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--state", default="auction_state.json", help="sales state file")
         if pool:
             p.add_argument("--pool", help="auction list (CSV/XLSX with a Player column)")
+        p.add_argument("--history", help="past auction prices CSV (Year, Team, Player, Price)")
         p.add_argument("--json", action="store_true", help="machine-readable output")
 
     p = sub.add_parser("inspect", help="check how the data was read")

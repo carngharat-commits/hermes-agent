@@ -40,7 +40,10 @@ For each player-season, with league pars computed from that season's data:
 
 Rate = total / matches. Seasons are combined with recency weights (default
 newest-first 0.5 / 0.3 / 0.2), and each season also counts in proportion to
-matches played.
+matches played. Each component is combined only over the seasons whose data
+covers it, so a bowling-only season updates bowling form without zeroing
+batting. Trend uses only the components the latest season has, and absence
+from the latest season is flagged only when that season is complete.
 
 **Small samples:** the rate is shrunk toward the league's 35th-percentile
 player using `shrink_matches` (default 3) phantom matches. **Availability:**
@@ -78,6 +81,10 @@ Value over replacement (VORP) auction pricing over the players still unsold:
 After every `sold`, the same calculation runs again with the money and slots
 left. If rivals overspend early, the remaining prices fall. If they hold back,
 prices rise.
+
+**History (`--history`):** past prices are shown as "last sold" in `rank`,
+`player` and `advise`. Stats prices are what a player is *worth*. Comparing
+them with last year's price shows where the room over- or under-pays.
 
 **Live `advise`:** walk-away = max × role adjustment (×1.08 if your squad is
 still short of that role, ×0.85 if the role is covered), plus up to +7% if

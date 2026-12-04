@@ -21,9 +21,9 @@ tool. The working folder is `~/evergreen-auction/`:
 - `data/`: stats. Convert CricHeroes PDFs with
   `scripts/cricheroes_pdf_to_csv.py ~/evergreen-auction/data <pdfs>`.
 - `config.json`: auction rules. `pool.csv`: today's auction list.
-  `state.json`: sales.
+  `history.csv`: past auction prices. `state.json`: sales.
 - Commands: `inspect`, `rank`, `player`, `compare`, `advise`, `sold`, `undo`,
-  `status`. Always pass `--data`, `--config`, `--pool`, `--state`.
+  `status`. Always pass `--data`, `--config`, `--pool`, `--state`, `--history`.
 
 ## Rules
 - **Every number comes from the script output or the data files.** Never guess
@@ -36,6 +36,10 @@ tool. The working folder is `~/evergreen-auction/`:
   excellent here, even if it looks small next to T20 numbers.
 - If the config is missing or uses placeholder rules, say the prices are
   illustrative. Ask for the real rules before the live auction starts.
+- Learn from history: this room overpays for big names and last season's
+  headline, and underprices all-rounders who bat and bowl. My past mistakes
+  were spending 40%+ of the purse on one player and paying 800–1,600 for
+  fillers who never batted or bowled. Call it out if I start repeating them.
 - Never let me bid past my hard cap (purse left − (slots left − 1) × base
   price). Warn me if a buy would leave my squad unable to cover a role
   (wicketkeeper, enough bowlers for the overs).
