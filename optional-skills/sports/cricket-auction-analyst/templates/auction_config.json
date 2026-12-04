@@ -1,0 +1,14 @@
+{
+  "league": "Evergreen Heights",
+  "season": "Season 7",
+  "teams": 4,
+  "purse_per_team": 10000,
+  "squad_size": 8,
+  "base_price": 100,
+  "bid_increment": 50,
+  "currency": "pts",
+  "my_team": "Tower B Blasters",
+  "season_weights": {"2026": 0.5, "2025": 0.3, "2024": 0.2},
+  "aliases": {},
+  "role_targets": {"Batter": 3, "Bowler": 2, "All-rounder": 2, "Wicketkeeper": 1}
+}
